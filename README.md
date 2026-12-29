@@ -54,7 +54,7 @@
 | **Inference Runtime** | `com.google.ai.edge.litertlm:litertlm-android:0.21.0` + `litert-npu-runtime-qualcomm:2.5.0` + `qnn-runtime:2.53.0` (CPU, GPU, and Qualcomm Hexagon NPU) |
 | **Embedded HTTP Server** | Ktor CIO `3.4.3` inside `LocalApiForegroundService` (`FOREGROUND_SERVICE_DATA_SYNC`, `START_STICKY`) |
 | **Android Compatibility** | Android 12+ (`minSdk = 31`), `targetSdk = 37` (Android 17), `compileSdk = 37.1` |
-| **Application ID** | `com.google.aiedge.gallery` |
+| **Application ID** | `com.engkid.edgegallery` |
 | **Supported Endpoints** | `GET /health`, `GET /v1/models` (`/models`), `POST /v1/chat/completions` (`/chat/completions`), `POST /v1/audio/transcriptions` (`/audio/transcriptions`), `OPTIONS /{...}` |
 | **Key API Capabilities** | Non-streaming JSON, SSE token streaming, base64 multimodal vision (`jpeg`/`png`/`webp`), Gemma 4 `reasoning_content`, wildcard CORS |
 | **Default Listen Address** | `0.0.0.0:8080` (LAN enabled by default; switchable to `127.0.0.1` and ports `1024–65535`) |
@@ -108,7 +108,7 @@ Real screenshots from **AI Edge Gallery API** (`2.0.3`) running on Android:
 2. Enable **Install unknown apps** if prompted and install the APK on an Android 12+ device.
 
 > [!IMPORTANT]
-> Because this fork uses `applicationId = com.google.aiedge.gallery`, uninstall the official Google Play version of Google AI Edge Gallery first if it is already installed on the same device to avoid a package signature conflict.
+> This build uses `applicationId = com.engkid.edgegallery`, so it installs next to the official app and the upstream community fork. Models and settings are not shared between them. Stop the Local API server of one app before starting it in another, because they use the same port by default.
 
 ### 2. Configure Your Hugging Face Access Token (Gated Models)
 
@@ -255,7 +255,7 @@ curl "$GALLERY_BASE/v1/audio/transcriptions" -F file=@speech.wav -F language=en 
 
 | Field | Required | Behavior |
 | :--- | :---: | :--- |
-| `file` | Yes | WAV, 16-bit PCM, 16 kHz, mono; at least 180 s long and at most 25 MB. |
+| `file` | Yes | WAV, 16-bit PCM, 16 kHz, mono; at most 25 MB (about 13 minutes). |
 | `model` | No | ASR model id from `GET /v1/models`. Defaults to the default speech input model. |
 | `language` | No | ISO-639-1 code. Rejected if the model does not support it; otherwise it has no effect, because the engine detects the language itself. |
 | `response_format` | No | `json` (default), `text`, or `verbose_json` (adds `duration` and the engine's `segments`). |
@@ -265,7 +265,7 @@ Uses the app's own speech input engine, which stays loaded between requests and 
 
 | Error Code | HTTP Status |
 | :--- | :---: |
-| `invalid_request`, `invalid_audio`, `audio_too_short`, `invalid_language`, `unsupported_language`, `unsupported_response_format` | `400` |
+| `invalid_request`, `invalid_audio`, `invalid_language`, `unsupported_language`, `unsupported_response_format` | `400` |
 | `model_not_found` | `404` |
 | `file_too_large` | `413` |
 | `transcription_error` | `500` |

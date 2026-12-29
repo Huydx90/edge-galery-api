@@ -33,11 +33,13 @@ android {
   compileSdk { this.version = release(37) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.google.aiedge.gallery"
+    // Differs from the upstream fork, whose signing key is not available here, so that both can be
+    // installed side by side.
+    applicationId = "com.engkid.edgegallery"
     minSdk = 31
     targetSdk = 37
-    versionCode = 60
-    versionName = "1.0.25"
+    versionCode = 61
+    versionName = "1.0.26"
 
     // Needed for HuggingFace auth workflows.
     // Use the scheme of the "Redirect URLs" in HuggingFace app.

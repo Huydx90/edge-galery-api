@@ -56,9 +56,6 @@ import kotlinx.serialization.Serializable
 /** Largest accepted audio file. */
 const val MAX_AUDIO_BYTES = 25L * 1024 * 1024
 
-/** Shortest accepted recording. */
-const val MIN_AUDIO_DURATION_SECONDS = 180
-
 /** Requests that may be uploading, queued, or running at once; bounds the disk space used. */
 internal const val MAX_PENDING_TRANSCRIPTIONS = 4
 
@@ -162,14 +159,6 @@ internal class AudioTranscriptionHandler(
           RandomAccessFile(upload, "rw").use { it.setLength(info.dataOffset + info.dataSize) }
           info
         }
-      if (wav.durationSeconds < MIN_AUDIO_DURATION_SECONDS) {
-        throw badRequest(
-          "audio_too_short",
-          "Audio is ${formatSeconds(wav.durationSeconds)} s long; at least " +
-            "$MIN_AUDIO_DURATION_SECONDS s is required.",
-          "file",
-        )
-      }
 
       val startedAtMs = System.currentTimeMillis()
       val result =

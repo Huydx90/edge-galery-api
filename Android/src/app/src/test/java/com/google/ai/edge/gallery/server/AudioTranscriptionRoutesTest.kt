@@ -94,7 +94,7 @@ class AudioTranscriptionRoutesTest {
   private lateinit var gateway: FakeGateway
   private lateinit var server: io.ktor.server.engine.EmbeddedServer<*, *>
   private val port = ServerSocket(0).use { it.localPort }
-  private val validWav = TestWav.ofSeconds(MIN_AUDIO_DURATION_SECONDS)
+  private val validWav = TestWav.ofSeconds(180)
 
   @Before
   fun setUp() {
@@ -232,6 +232,11 @@ class AudioTranscriptionRoutesTest {
   }
 
   @Test
+  fun acceptsShortRecordings() {
+    assertEquals(200, transcribe(file = TestWav.ofSeconds(1)).status)
+  }
+
+  @Test
   fun passesTheRequestOn_withoutTrailingChunks() {
     val wav =
       TestWav.riff(
@@ -259,7 +264,6 @@ class AudioTranscriptionRoutesTest {
     assertError(transcribe(file = "mp3?".toByteArray()), 400, "invalid_audio")
     val stereo = TestWav.ofSeconds(180, TestWav.fmt(sampleRate = 8_000))
     assertError(transcribe(file = stereo), 400, "invalid_audio")
-    assertError(transcribe(file = TestWav.ofSeconds(179)), 400, "audio_too_short")
     val path = "/v1/audio/transcriptions"
     assertError(send("POST", path, "application/json", "{}".toByteArray()), 400, "invalid_request")
     val cutOff = multipart(emptyList(), validWav).copyOf(5000)
