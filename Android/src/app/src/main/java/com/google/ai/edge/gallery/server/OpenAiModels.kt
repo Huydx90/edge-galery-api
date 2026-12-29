@@ -28,6 +28,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
+const val MODEL_TYPE_CHAT = "chat"
+const val MODEL_TYPE_ASR = "asr"
 const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 @Serializable
@@ -44,6 +46,10 @@ data class OpenAiModel(
   @SerialName("object") val objectType: String = "model",
   val created: Long = 0L,
   @SerialName("owned_by") val ownedBy: String = "local",
+  /** `chat` or `asr`. */
+  val type: String = MODEL_TYPE_CHAT,
+  /** `true` on the ASR model used when a transcription request names no model; omitted elsewhere. */
+  val default: Boolean? = null,
 )
 
 @Serializable

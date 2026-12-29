@@ -55,7 +55,7 @@
 | **Embedded HTTP Server** | Ktor CIO `3.4.3` inside `LocalApiForegroundService` (`FOREGROUND_SERVICE_DATA_SYNC`, `START_STICKY`) |
 | **Android Compatibility** | Android 12+ (`minSdk = 31`), `targetSdk = 37` (Android 17), `compileSdk = 37.1` |
 | **Application ID** | `com.google.aiedge.gallery` |
-| **Supported Endpoints** | `GET /health`, `GET /v1/models` (`/models`), `POST /v1/chat/completions` (`/chat/completions`), `OPTIONS /{...}` |
+| **Supported Endpoints** | `GET /health`, `GET /v1/models` (`/models`), `POST /v1/chat/completions` (`/chat/completions`), `POST /v1/audio/transcriptions` (`/audio/transcriptions`), `OPTIONS /{...}` |
 | **Key API Capabilities** | Non-streaming JSON, SSE token streaming, base64 multimodal vision (`jpeg`/`png`/`webp`), Gemma 4 `reasoning_content`, wildcard CORS |
 | **Default Listen Address** | `0.0.0.0:8080` (LAN enabled by default; switchable to `127.0.0.1` and ports `1024–65535`) |
 
@@ -204,8 +204,9 @@ The **Local API Server** screen ([`LocalApiServerScreen.kt`](Android/src/app/src
 | Method | Path | Alias | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | — | Server liveness and active loaded model status. |
-| `GET` | `/v1/models` | `GET /models` | Lists the currently loaded model in OpenAI list format. |
+| `GET` | `/v1/models` | `GET /models` | Lists the loaded chat model and the installed ASR models in OpenAI list format. |
 | `POST` | `/v1/chat/completions` | `POST /chat/completions` | Runs chat inference (`stream: false` JSON or `stream: true` SSE). |
+| `POST` | `/v1/audio/transcriptions` | `POST /audio/transcriptions` | Transcribes a WAV file with the installed ASR model. |
 | `OPTIONS` | `/{...}` | — | CORS preflight (`204 No Content`). |
 
 #### `GET /health`
@@ -221,7 +222,7 @@ The **Local API Server** screen ([`LocalApiServerScreen.kt`](Android/src/app/src
 
 #### `GET /v1/models` (or `GET /models`)
 
-Returns the active model's exact `model.name` (or an empty `data` array if no model is loaded):
+Returns the active chat model's exact `model.name` (if one is loaded) and every downloaded ASR model. `default: true` marks the ASR model selected as **Default to this model for speech input**:
 
 ```json
 {
@@ -231,11 +232,44 @@ Returns the active model's exact `model.name` (or an empty `data` array if no mo
       "id": "Gemma-4-E2B-it",
       "object": "model",
       "created": 0,
-      "owned_by": "local"
+      "owned_by": "local",
+      "type": "chat"
+    },
+    {
+      "id": "Parakeet TDT 0.6B ASR",
+      "object": "model",
+      "created": 0,
+      "owned_by": "local",
+      "type": "asr",
+      "default": true
     }
   ]
 }
 ```
+
+#### `POST /v1/audio/transcriptions`
+
+```bash
+curl "$GALLERY_BASE/v1/audio/transcriptions" -F file=@speech.wav -F language=en -F response_format=json
+```
+
+| Field | Required | Behavior |
+| :--- | :---: | :--- |
+| `file` | Yes | WAV, 16-bit PCM, 16 kHz, mono; at least 180 s long and at most 25 MB. |
+| `model` | No | ASR model id from `GET /v1/models`. Defaults to the default speech input model. |
+| `language` | No | ISO-639-1 code. Rejected if the model does not support it; otherwise it has no effect, because the engine detects the language itself. |
+| `response_format` | No | `json` (default), `text`, or `verbose_json` (adds `duration` and the engine's `segments`). |
+| `timestamp_granularities[]` | No | `segment` or `word`. The engine reports no word timestamps, so `words` is never returned. |
+
+Uses the app's own speech input engine, which stays loaded between requests and never touches the chat model. Requests run one at a time, with up to 4 pending; the upload is deleted when its request ends. Live dictation in the app takes priority over a running request. A client that disconnects cancels its request, except over HTTP/1.0 or with `Connection: close`.
+
+| Error Code | HTTP Status |
+| :--- | :---: |
+| `invalid_request`, `invalid_audio`, `audio_too_short`, `invalid_language`, `unsupported_language`, `unsupported_response_format` | `400` |
+| `model_not_found` | `404` |
+| `file_too_large` | `413` |
+| `transcription_error` | `500` |
+| `asr_busy`, `asr_interrupted` (both with `Retry-After`), `no_default_asr_model`, `asr_model_not_downloaded`, `asr_unavailable` | `503` |
 
 #### `POST /v1/chat/completions` (Non-Streaming Response)
 

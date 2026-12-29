@@ -78,6 +78,17 @@ sealed class AsrServiceError(override val message: String, override val cause: T
     override fun hashCode(): Int = RecognizerBusy::class.hashCode()
   }
 
+  /**
+   * An [AsrRecordingOptions.exclusiveSession] ended before all of its audio was transcribed, because
+   * another recording started or the engine was released or reconfigured.
+   */
+  class SessionInterrupted(cause: Throwable? = null) :
+    AsrServiceError("Speech recognition session was interrupted.", cause) {
+    override fun equals(other: Any?): Boolean = this === other || other is SessionInterrupted
+
+    override fun hashCode(): Int = SessionInterrupted::class.hashCode()
+  }
+
   data class Unknown(
     override val message: String = "Unknown ASR error.",
     override val cause: Throwable? = null,

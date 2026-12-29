@@ -46,7 +46,12 @@ internal class PrepareAttempt(
   val waiters = AtomicInteger(1)
 }
 
-internal class RecordingSession(val scope: ProducerScope<String>) {
+internal class RecordingSession(
+  val scope: ProducerScope<String>,
+  /** See [AsrRecordingOptions.exclusiveSession]. */
+  val isExclusive: Boolean = false,
+  val onFinalSegment: ((AsrTranscriptSegment) -> Unit)? = null,
+) {
   @Volatile var isCancelled: Boolean = false
   @Volatile var isStopRequested: Boolean = false
   @Volatile var job: Job? = null
@@ -54,6 +59,18 @@ internal class RecordingSession(val scope: ProducerScope<String>) {
   val streamFinalized = AtomicBoolean(false)
   val isStopped: Boolean
     get() = isCancelled || isStopRequested
+
+  /** Whether this session still needs the engine and has not been asked to give it up. */
+  val isRunning: Boolean
+    get() = !isCancelled && !completion.isCompleted
+
+  /**
+   * Ends the transcript flow of a session that was cancelled from outside. An exclusive session
+   * fails, so that its caller never mistakes a partial transcript for a complete one.
+   */
+  fun closeInterrupted() {
+    val unused = scope.close(if (isExclusive) AsrServiceError.SessionInterrupted() else null)
+  }
 }
 
 internal data class ModelFileFingerprint(val path: String, val lastModified: Long, val size: Long)
@@ -312,6 +329,31 @@ internal fun SpeechProcessorAsrService.resetTranscriptState() {
 internal fun SpeechProcessorAsrService.isActiveSession(session: RecordingSession): Boolean =
   engineState.get().activeSession === session
 
+/**
+ * Fails an exclusive [session] whose [transcriber] was detached from the engine by a concurrent
+ * prepare or release. Must run on [SpeechProcessorAsrService.engineDispatcher], where detached
+ * transcribers are closed, so that a closed transcriber is never called.
+ */
+internal fun SpeechProcessorAsrService.checkNotDetached(
+  session: RecordingSession,
+  transcriber: AudioTranscribing,
+) {
+  if (session.isExclusive && engineState.get().audioTranscriber !== transcriber) {
+    throw AsrServiceError.SessionInterrupted()
+  }
+}
+
+/** Reports the finalized segments of [result] to the session's owner. */
+internal fun RecordingSession.reportFinalSegments(result: AudioTranscriberResult?) {
+  val report = onFinalSegment ?: return
+  for (segment in result?.segments().orEmpty()) {
+    val text = segment.transcript().trim()
+    if (segment.isFinal && text.isNotEmpty()) {
+      report(AsrTranscriptSegment(text, segment.fromTimestampMs(), segment.toTimestampMs()))
+    }
+  }
+}
+
 internal suspend fun SpeechProcessorAsrService.finishRecordingStream(
   session: RecordingSession,
   transcriber: AudioTranscribing,
@@ -321,7 +363,12 @@ internal suspend fun SpeechProcessorAsrService.finishRecordingStream(
   session.streamFinalized.set(true)
   try {
     if (isActiveSession(session)) _status.value = AsrServiceStatus.Processing
-    val finalResult = withContext(engineDispatcher) { transcriber.finishStream() }
+    val finalResult =
+      withContext(engineDispatcher) {
+        checkNotDetached(session, transcriber)
+        transcriber.finishStream()
+      }
+    session.reportFinalSegments(finalResult)
     val finalText = handleTranscriptionResult(finalResult, includeInterim = showInterim)
     if (isActiveSession(session) && engineState.get().audioTranscriber === transcriber) {
       _status.value = AsrServiceStatus.Ready
@@ -335,6 +382,8 @@ internal suspend fun SpeechProcessorAsrService.finishRecordingStream(
       _status.value = AsrServiceStatus.Ready
     }
     throw e
+  } catch (e: AsrServiceError.SessionInterrupted) {
+    val unused = session.scope.close(e)
   } catch (e: Exception) {
     Log.w(TAG, "Failed to finish AudioTranscriber stream", e)
     if (isActiveSession(session)) _status.value = AsrServiceStatus.Failed
@@ -344,7 +393,10 @@ internal suspend fun SpeechProcessorAsrService.finishRecordingStream(
   } finally {
     withContext(NonCancellable) {
       withContext(engineDispatcher) {
-        runCatching { transcriber.prewarm() }
+        runCatching {
+            checkNotDetached(session, transcriber)
+            transcriber.prewarm()
+          }
           .onFailure { Log.w(TAG, "Failed to prewarm AudioTranscriber after stream", it) }
       }
     }

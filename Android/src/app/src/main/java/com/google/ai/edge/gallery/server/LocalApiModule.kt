@@ -36,6 +36,12 @@ abstract class LocalApiModule {
 
   @Binds
   @Singleton
+  abstract fun bindAudioTranscriptionGateway(
+    impl: AsrTranscriptionGateway
+  ): AudioTranscriptionGateway
+
+  @Binds
+  @Singleton
   abstract fun bindLocalApiLogger(impl: LocalApiTelemetryStore): LocalApiLogger
 
   @Binds

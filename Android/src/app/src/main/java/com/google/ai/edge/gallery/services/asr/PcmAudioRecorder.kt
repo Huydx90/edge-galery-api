@@ -63,12 +63,16 @@ internal class PcmAudioRecorder(
   /**
    * Streams 16 kHz mono float chunks into [audioChannel], updating [onAmplitude] on each chunk, and
    * closes [audioChannel] when finished.
+   *
+   * [release] closes the external audio source unless [closeExternalSourceOnRelease] is `false`, in
+   * which case the source must never block indefinitely (for example a regular file).
    */
   suspend fun streamAudioChunks(
     audioChannel: SendChannel<FloatArray>,
     isStopped: () -> Boolean,
     onAmplitude: (Float) -> Unit,
     externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
+    closeExternalSourceOnRelease: Boolean = true,
   ) {
     val externalPfd =
       if (externalAudioSource != null) {
@@ -91,6 +95,7 @@ internal class PcmAudioRecorder(
         audioChannel = audioChannel,
         isStopped = isStopped,
         onAmplitude = onAmplitude,
+        closeOnRelease = closeExternalSourceOnRelease,
       )
       return
     }
@@ -182,8 +187,11 @@ internal class PcmAudioRecorder(
     audioChannel: SendChannel<FloatArray>,
     isStopped: () -> Boolean,
     onAmplitude: (Float) -> Unit,
+    closeOnRelease: Boolean,
   ) {
-    externalPfdRef.getAndSet(externalPfd)?.let { stale -> runCatching { stale.close() } }
+    if (closeOnRelease) {
+      externalPfdRef.getAndSet(externalPfd)?.let { stale -> runCatching { stale.close() } }
+    }
     try {
       ParcelFileDescriptor.AutoCloseInputStream(externalPfd).use { inputStream ->
         val byteBuffer = ByteArray(chunkSamples * Short.SIZE_BYTES)
@@ -222,7 +230,8 @@ internal class PcmAudioRecorder(
               ((hi shl 8) or lo).toShort() / SHORT_NORMALIZATION_DIVISOR
             }
           onAmplitude(samples.calculateNormalizedVolume())
-          val unused = audioChannel.trySend(samples)
+          // Suspends when the channel is bounded, so a file is not decoded far ahead of the engine.
+          audioChannel.send(samples)
         }
       }
     } catch (e: CancellationException) {

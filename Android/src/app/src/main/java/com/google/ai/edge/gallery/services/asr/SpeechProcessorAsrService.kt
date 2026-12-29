@@ -142,6 +142,9 @@ internal constructor(
   override val availableModels: List<AsrModelMetadata>
     get() = listOf(activeModel)
 
+  override val hasRunningSession: Boolean
+    get() = engineState.get().activeSession?.isRunning == true
+
   internal val serviceScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
   /**
@@ -346,24 +349,40 @@ internal constructor(
       return@callbackFlow
     }
 
-    val session = RecordingSession(this)
+    val session =
+      RecordingSession(
+        scope = this,
+        isExclusive = options.exclusiveSession,
+        onFinalSegment = options.onFinalSegment,
+      )
+    var isBusy = false
     val previousSession =
       engineState
         .getAndUpdate { cur ->
-          cur.activeSession?.isCancelled = true
-          cur.copy(activeSession = session)
+          isBusy = session.isExclusive && cur.activeSession?.isRunning == true
+          if (isBusy) {
+            cur
+          } else {
+            cur.activeSession?.isCancelled = true
+            cur.copy(activeSession = session)
+          }
         }
         .activeSession
-    if (previousSession != null) {
-      previousSession.job?.cancel()
-      withContext(ioDispatcher) { pcmAudioRecorder.release() }
-      previousSession.scope.close()
-      previousSession.job?.join()
+    if (isBusy) {
+      close(AsrServiceError.RecognizerBusy())
+      return@callbackFlow
     }
 
-    val inFlight = engineState.get().inFlightPrepare?.deferred
     val sessionJob: Job
     try {
+      if (previousSession != null) {
+        previousSession.job?.cancel()
+        withContext(ioDispatcher) { pcmAudioRecorder.release() }
+        previousSession.closeInterrupted()
+        previousSession.job?.join()
+      }
+
+      val inFlight = engineState.get().inFlightPrepare?.deferred
       try {
         when {
           inFlight != null -> inFlight.await()
@@ -379,7 +398,7 @@ internal constructor(
       }
 
       if (session.isCancelled || !isActiveSession(session)) {
-        channel.close()
+        session.closeInterrupted()
         return@callbackFlow
       }
 
@@ -422,7 +441,9 @@ internal constructor(
       session.isCancelled = true
       sessionJob.cancel()
       if (isActiveSession(session)) _currentAmplitude.value = 0f
-      serviceScope.launch { pcmAudioRecorder.release() }
+      // An exclusive session owns nothing in pcmAudioRecorder, and this deferred release could
+      // otherwise stop the microphone of the session that follows it.
+      if (!session.isExclusive) serviceScope.launch { pcmAudioRecorder.release() }
     }
   }
 
@@ -432,7 +453,10 @@ internal constructor(
     showInterim: Boolean,
     externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
   ) {
-    val audioChannel = Channel<FloatArray>(Channel.UNLIMITED)
+    val audioChannel =
+      Channel<FloatArray>(
+        if (session.isExclusive) EXCLUSIVE_SESSION_BUFFERED_CHUNKS else Channel.UNLIMITED
+      )
     val hasError = AtomicBoolean(false)
     val audioReaderJob = launch {
       try {
@@ -441,6 +465,7 @@ internal constructor(
           isStopped = { session.isStopped },
           onAmplitude = { _currentAmplitude.value = it },
           externalAudioSource = externalAudioSource,
+          closeExternalSourceOnRelease = !session.isExclusive,
         )
       } catch (e: CancellationException) {
         throw e
@@ -459,7 +484,11 @@ internal constructor(
         if (session.isCancelled) break
         currentCoroutineContext().ensureActive()
         val result =
-          withContext(engineDispatcher) { transcriber.transcribe(samples, endOfStream = false) }
+          withContext(engineDispatcher) {
+            checkNotDetached(session, transcriber)
+            transcriber.transcribe(samples, endOfStream = false)
+          }
+        session.reportFinalSegments(result)
         val text = handleTranscriptionResult(result, includeInterim = showInterim)
         if (
           text.isNotEmpty() &&
@@ -478,6 +507,10 @@ internal constructor(
       }
     } catch (e: CancellationException) {
       throw e
+    } catch (e: AsrServiceError.SessionInterrupted) {
+      // The engine now belongs to someone else, so its status is not this session's to change.
+      hasError.set(true)
+      session.scope.close(e)
     } catch (e: Exception) {
       hasError.set(true)
       if (!session.isCancelled) {
@@ -497,14 +530,16 @@ internal constructor(
           finalizeCancelledStream(transcriber, session, restoreReadyStatus = !hasError.get())
         }
       }
-      session.scope.channel.close()
+      if (session.isCancelled) session.closeInterrupted() else session.scope.channel.close()
     }
   }
 
   override suspend fun stopRecording() =
     withContext(ioDispatcher) {
       val session = engineState.get().activeSession ?: return@withContext
-      if (session.isCancelled || session.streamFinalized.get()) return@withContext
+      if (session.isExclusive || session.isCancelled || session.streamFinalized.get()) {
+        return@withContext
+      }
       session.isStopRequested = true
       if (
         _status.value is AsrServiceStatus.Recognizing ||
@@ -524,6 +559,7 @@ internal constructor(
         _status.value is AsrServiceStatus.Recognizing ||
           _status.value is AsrServiceStatus.Processing
       val session = engineState.get().activeSession
+      if (session != null && session.isExclusive && session.isRunning) return@withContext
       session?.isCancelled = true
       val job = session?.job
       session?.scope?.close()
@@ -562,7 +598,7 @@ internal constructor(
     val activeJob = prev.activeSession?.job
     val prepareDeferred = prev.inFlightPrepare?.deferred
     prev.activeSession?.isCancelled = true
-    prev.activeSession?.scope?.close()
+    prev.activeSession?.closeInterrupted()
     activeJob?.cancel()
     prepareDeferred?.cancel()
     serviceScope.coroutineContext.cancelChildren()
@@ -602,6 +638,9 @@ internal constructor(
 
     /** ~100 ms of audio per transcribe() call. */
     internal const val CHUNK_SAMPLES = 1600
+
+    /** Decoded chunks (~6 s) an exclusive session may read ahead of the engine. */
+    private const val EXCLUSIVE_SESSION_BUFFERED_CHUNKS = 64
 
     /** Subdirectory inside [Context.getCacheDir] for compiled AudioTranscriber delegate caches. */
     const val CACHE_DIRECTORY_NAME = "mediapipe_asr_cache"

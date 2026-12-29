@@ -63,6 +63,10 @@ interface AsrService : SpeechAvailabilityProbe {
   val unavailabilityReason: AsrUnavailabilityReason?
     get() = null
 
+  /** Whether a recognition session is currently in progress on this engine. */
+  val hasRunningSession: Boolean
+    get() = status.value is AsrServiceStatus.Recognizing || status.value is AsrServiceStatus.Processing
+
   /**
    * Whether this engine manages its own asset downloads directly (exposing them via [download]),
    * independent of the generic supplementary model repository.

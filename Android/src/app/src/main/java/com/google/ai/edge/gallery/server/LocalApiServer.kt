@@ -66,6 +66,7 @@ constructor(
   private val logger: LocalApiLogger,
   private val remoteControlGateway: RemoteControlGateway,
   private val remoteControlSecurity: RemoteControlSecurityConfig,
+  private val audioTranscriptionGateway: AudioTranscriptionGateway? = null,
 ) {
   private val lock = Any()
   private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -81,6 +82,7 @@ constructor(
             logger = logger,
             remoteControlGateway = remoteControlGateway,
             remoteControlSecurity = remoteControlSecurity,
+            audioTranscriptionGateway = audioTranscriptionGateway,
           )
         }
       created.start(wait = false)
@@ -312,6 +314,7 @@ internal fun Application.localApiModule(
   remoteAddressProvider: (ApplicationCall) -> String = { call ->
     call.request.local.remoteAddress.ifBlank { call.request.local.remoteHost }
   },
+  audioTranscriptionGateway: AudioTranscriptionGateway? = null,
 ) {
   val jsonFormat = Json {
     encodeDefaults = true
@@ -335,7 +338,18 @@ internal fun Application.localApiModule(
   suspend fun handleModels(call: ApplicationCall) {
     val modelName = activeModelProvider.activeModelName()
     logger.add("GET models from ${call.request.local.remoteHost} -> ${modelName ?: "none"}")
-    val models = modelName?.let { listOf(OpenAiModel(id = it)) } ?: emptyList()
+    val models = buildList {
+      modelName?.let { add(OpenAiModel(id = it)) }
+      audioTranscriptionGateway?.listModels()?.forEach { model ->
+        add(
+          OpenAiModel(
+            id = model.id,
+            type = MODEL_TYPE_ASR,
+            default = if (model.isDefault) true else null,
+          )
+        )
+      }
+    }
     call.respond(
       HttpStatusCode.OK,
       OpenAiModelList(data = models),
@@ -668,6 +682,10 @@ internal fun Application.localApiModule(
     }
   }
 
+  val audioTranscriptionHandler = audioTranscriptionGateway?.let {
+    AudioTranscriptionHandler(gateway = it, logger = logger)
+  }
+
   routing {
     // OpenAI & health routes: wildcard CORS scoped strictly to these paths for Open WebUI /
     // browser OpenAI clients. Never applied to /api/v1/*.
@@ -683,6 +701,10 @@ internal fun Application.localApiModule(
       get("/models") { handleModels(call) }
       options("/chat/completions") { call.respond(HttpStatusCode.NoContent) }
       post("/chat/completions") { handleChatCompletions(call) }
+      if (audioTranscriptionHandler != null) {
+        options("/audio/transcriptions") { call.respond(HttpStatusCode.NoContent) }
+        post("/audio/transcriptions") { audioTranscriptionHandler.handle(call) }
+      }
     }
 
     route("/models") {
@@ -695,6 +717,14 @@ internal fun Application.localApiModule(
       install(OpenAiCorsPlugin)
       options { call.respond(HttpStatusCode.NoContent) }
       post { handleChatCompletions(call) }
+    }
+
+    if (audioTranscriptionHandler != null) {
+      route("/audio/transcriptions") {
+        install(OpenAiCorsPlugin)
+        options { call.respond(HttpStatusCode.NoContent) }
+        post { audioTranscriptionHandler.handle(call) }
+      }
     }
 
     // Remote Control plane (/api/v1/*): NO wildcard CORS, opt-in + loopback-default + Bearer auth.
