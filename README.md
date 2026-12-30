@@ -199,6 +199,8 @@ The **Local API Server** screen ([`LocalApiServerScreen.kt`](Android/src/app/src
 
 ## OpenAI-Compatible HTTP API Reference
 
+Vietnamese guide to all APIs: [HUONG_DAN_API.md](HUONG_DAN_API.md).
+
 ### Endpoints
 
 | Method | Path | Alias | Description |
