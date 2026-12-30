@@ -56,7 +56,9 @@ data class AsrTranscriptSegment(val text: String, val startMs: Long, val endMs: 
  *   [AsrServiceError.RecognizerBusy]), is not affected by [AsrService.stopRecording] and
  *   [AsrService.cancelRecording] (cancel the flow's collector instead), and fails with
  *   [AsrServiceError.SessionInterrupted], instead of completing with a partial transcript, when it
- *   is preempted by live dictation or the engine is released. Requires [externalAudioSource].
+ *   is preempted by live dictation or the engine is released. The recording is transcribed in windows
+ *   cut at quiet points (see [SpeechWindowSplitter]), and there are no interim results. Requires
+ *   [externalAudioSource].
  * @property onFinalSegment Receives each finalized segment with the timestamps the engine reported
  *   for it. Honored by [SpeechProcessorAsrService], which calls it on a background thread.
  */

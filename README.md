@@ -261,6 +261,8 @@ curl "$GALLERY_BASE/v1/audio/transcriptions" -F file=@speech.wav -F language=en 
 | `response_format` | No | `json` (default), `text`, or `verbose_json` (adds `duration` and the engine's `segments`). |
 | `timestamp_granularities[]` | No | `segment` or `word`. The engine reports no word timestamps, so `words` is never returned. |
 
+Long recordings are split at quiet points into windows of up to 4.4 s, which are transcribed one after another; `segments` has one entry per window.
+
 Uses the app's own speech input engine, which stays loaded between requests and never touches the chat model. Requests run one at a time, with up to 4 pending; the upload is deleted when its request ends. Live dictation in the app takes priority over a running request. A client that disconnects cancels its request, except over HTTP/1.0 or with `Connection: close`.
 
 | Error Code | HTTP Status |

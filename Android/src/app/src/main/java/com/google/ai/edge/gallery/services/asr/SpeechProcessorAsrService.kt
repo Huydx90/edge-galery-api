@@ -479,10 +479,23 @@ internal constructor(
     }
 
     var lastEmittedFinalText = ""
+    val splitter = if (session.isExclusive) SpeechWindowSplitter() else null
     try {
       for (samples in audioChannel) {
         if (session.isCancelled) break
         currentCoroutineContext().ensureActive()
+        if (splitter != null) {
+          for (window in splitter.add(samples)) {
+            feedWindow(session, transcriber, window)
+            if (session.isCancelled) break
+            val text = finishWindow(session, transcriber)
+            if (text != lastEmittedFinalText) {
+              lastEmittedFinalText = text
+              session.scope.send(text)
+            }
+          }
+          continue
+        }
         val result =
           withContext(engineDispatcher) {
             checkNotDetached(session, transcriber)
@@ -502,6 +515,9 @@ internal constructor(
       audioReaderJob.cancel()
       pcmAudioRecorder.release()
       if (isActiveSession(session)) _currentAmplitude.value = 0f
+      if (!session.isCancelled && !hasError.get()) {
+        splitter?.finish()?.let { feedWindow(session, transcriber, it) }
+      }
       if (!session.isCancelled && !hasError.get()) {
         finishRecordingStream(session, transcriber, showInterim, lastEmittedFinalText)
       }

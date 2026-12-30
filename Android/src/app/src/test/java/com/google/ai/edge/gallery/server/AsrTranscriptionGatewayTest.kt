@@ -74,8 +74,7 @@ class AsrTranscriptionGatewayTest {
    * much audio, and starting where, reached the engine.
    */
   private class FakeTranscriber(private val chunkDelayMs: () -> Long) : AudioTranscribing {
-    var samples = 0
-    var first = 0f
+    val audio = mutableListOf<Float>()
     @Volatile var isClosed = false
     val usesAfterClose = AtomicInteger()
 
@@ -85,18 +84,21 @@ class AsrTranscriptionGatewayTest {
     ): AudioTranscriberResult {
       if (isClosed) usesAfterClose.incrementAndGet()
       Thread.sleep(chunkDelayMs())
-      if (samples == 0) first = audioSamples.first()
-      samples += audioSamples.size
+      audio.addAll(audioSamples.asList())
       return result("partial", isFinal = false)
     }
 
     override fun finishStream(): AudioTranscriberResult {
       if (isClosed) usesAfterClose.incrementAndGet()
-      return result("$samples:${(first * 32768).toInt()}", isFinal = true)
+      // The test audio has no zeros, so these are the padding.
+      val start = audio.indexOfFirst { it != 0f }
+      if (start < 0) return result("", isFinal = true)
+      val samples = audio.indexOfLast { it != 0f } + 1 - start
+      return result("$samples:${(audio[start] * 32768).toInt()}", isFinal = true)
     }
 
     override fun prewarm() {
-      samples = 0
+      audio.clear()
     }
 
     override fun close() {
@@ -104,7 +106,7 @@ class AsrTranscriptionGatewayTest {
     }
 
     private fun result(text: String, isFinal: Boolean): AudioTranscriberResult {
-      val endMs = samples / 16L
+      val endMs = audio.size / 16L
       return AudioTranscriberResult.create(
         listOf(AudioTranscriberResult.Segment.create(text, isFinal, 0L, endMs)),
         endMs,
@@ -327,5 +329,17 @@ class AsrTranscriptionGatewayTest {
     service.stopRecording()
     service.cancelRecording()
     assertEquals("32000:7", outcome.await().text)
+  }
+
+  @Test
+  fun longRecording_isTranscribedInConsecutiveWindows() = test {
+    // Equally loud everywhere, so every window has the maximum length.
+    val cut = 70_400 - 1_600
+    val result = gateway.transcribe(request(samples = 2 * cut + 32_000))
+    assertEquals("$cut:7 $cut:7 32000:7", result.text)
+    assertEquals(
+      listOf(0L to 4_300L, 4_300L to 8_600L, 8_600L to 10_600L),
+      result.segments.map { it.startMs to it.endMs },
+    )
   }
 }

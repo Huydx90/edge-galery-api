@@ -172,6 +172,7 @@ constructor(
     service
       .startRecording(
         AsrRecordingOptions(
+          showInterimResults = false,
           externalAudioSource = { openPcm(request) },
           exclusiveSession = true,
           onFinalSegment = { segments.add(it) },

@@ -55,6 +55,9 @@ internal class RecordingSession(
   @Volatile var isCancelled: Boolean = false
   @Volatile var isStopRequested: Boolean = false
   @Volatile var job: Job? = null
+
+  /** The part of the recording in the engine's current stream, or `null` if it gets all of it. */
+  var window: SpeechWindow? = null
   val completion = CompletableDeferred<Unit>()
   val streamFinalized = AtomicBoolean(false)
   val isStopped: Boolean
@@ -349,9 +352,58 @@ internal fun RecordingSession.reportFinalSegments(result: AudioTranscriberResult
   for (segment in result?.segments().orEmpty()) {
     val text = segment.transcript().trim()
     if (segment.isFinal && text.isNotEmpty()) {
-      report(AsrTranscriptSegment(text, segment.fromTimestampMs(), segment.toTimestampMs()))
+      report(
+        AsrTranscriptSegment(
+          text,
+          recordingTimeMs(segment.fromTimestampMs()),
+          recordingTimeMs(segment.toTimestampMs()),
+        )
+      )
     }
   }
+}
+
+/** Converts a time in the engine's current stream to a time in the recording. */
+private fun RecordingSession.recordingTimeMs(streamTimeMs: Long): Long {
+  val window = window ?: return streamTimeMs
+  val samplesPerMs = SpeechProcessorAsrService.SAMPLE_RATE_HZ / 1000
+  val sample = streamTimeMs * samplesPerMs - SpeechWindow.PADDING_SAMPLES
+  return (window.startSample + sample.coerceIn(0L, window.samples.size.toLong())) / samplesPerMs
+}
+
+/** Starts to transcribe [window]. The caller finishes the stream. */
+internal suspend fun SpeechProcessorAsrService.feedWindow(
+  session: RecordingSession,
+  transcriber: AudioTranscribing,
+  window: SpeechWindow,
+) {
+  session.window = window
+  val samples = window.padded()
+  for (start in samples.indices step SpeechProcessorAsrService.CHUNK_SAMPLES) {
+    if (session.isCancelled) return
+    val end = minOf(start + SpeechProcessorAsrService.CHUNK_SAMPLES, samples.size)
+    val result =
+      withContext(engineDispatcher) {
+        checkNotDetached(session, transcriber)
+        transcriber.transcribe(samples.copyOfRange(start, end), endOfStream = false)
+      }
+    session.reportFinalSegments(result)
+    val unused = handleTranscriptionResult(result, includeInterim = false)
+  }
+}
+
+/** Finishes the stream of a window that others follow, and returns the transcript so far. */
+internal suspend fun SpeechProcessorAsrService.finishWindow(
+  session: RecordingSession,
+  transcriber: AudioTranscribing,
+): String {
+  val result =
+    withContext(engineDispatcher) {
+      checkNotDetached(session, transcriber)
+      transcriber.finishStream().also { transcriber.prewarm() }
+    }
+  session.reportFinalSegments(result)
+  return handleTranscriptionResult(result, includeInterim = false)
 }
 
 internal suspend fun SpeechProcessorAsrService.finishRecordingStream(
