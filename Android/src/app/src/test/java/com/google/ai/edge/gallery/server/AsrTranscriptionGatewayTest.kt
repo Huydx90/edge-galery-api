@@ -201,7 +201,7 @@ class AsrTranscriptionGatewayTest {
   private suspend fun expectError(status: Int, code: String, block: suspend () -> Unit) {
     try {
       block()
-    } catch (e: TranscriptionException) {
+    } catch (e: AudioApiException) {
       assertEquals(code, e.code)
       assertEquals(status, e.httpStatus)
       return
@@ -314,7 +314,7 @@ class AsrTranscriptionGatewayTest {
       while (!service.hasRunningSession) delay(10)
       delay(150)
       runCatching { withTimeout(3_000) { interrupt() } }
-      val error = outcome.await().exceptionOrNull() as? TranscriptionException
+      val error = outcome.await().exceptionOrNull() as? AudioApiException
       assertEquals("interruption $index", "asr_interrupted", error?.code)
     }
     chunkDelayMs = 0

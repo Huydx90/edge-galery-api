@@ -42,6 +42,10 @@ abstract class LocalApiModule {
 
   @Binds
   @Singleton
+  abstract fun bindAudioSpeechGateway(impl: TtsSpeechGateway): AudioSpeechGateway
+
+  @Binds
+  @Singleton
   abstract fun bindLocalApiLogger(impl: LocalApiTelemetryStore): LocalApiLogger
 
   @Binds

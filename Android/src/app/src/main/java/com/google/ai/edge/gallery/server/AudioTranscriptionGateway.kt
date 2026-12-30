@@ -71,16 +71,6 @@ data class Transcription(
   val segments: List<AsrTranscriptSegment> = emptyList(),
 )
 
-/** A failed transcription request, carrying the HTTP response it maps to. */
-class TranscriptionException(
-  val httpStatus: Int,
-  val code: String,
-  override val message: String,
-  val param: String? = null,
-  val retryAfterSeconds: Int? = null,
-  cause: Throwable? = null,
-) : Exception(message, cause)
-
 /** Speech-to-text backend of the Local API. */
 interface AudioTranscriptionGateway {
   /** Private directory for uploads that are being transcribed. */
@@ -92,7 +82,7 @@ interface AudioTranscriptionGateway {
   /**
    * Transcribes [request], waiting for earlier requests to finish.
    *
-   * @throws TranscriptionException if the request cannot be served.
+   * @throws AudioApiException if the request cannot be served.
    */
   suspend fun transcribe(request: TranscriptionRequest): Transcription
 }
@@ -136,9 +126,9 @@ constructor(
       } catch (e: CancellationException) {
         // Distinguishes a cancelled request from an engine that was torn down underneath it.
         currentCoroutineContext().ensureActive()
-        throw AsrServiceError.SessionInterrupted(e).toTranscriptionException()
+        throw AsrServiceError.SessionInterrupted(e).toAudioApiException()
       } catch (e: AsrServiceError) {
-        throw e.toTranscriptionException()
+        throw e.toAudioApiException()
       }
     }
   }
@@ -214,7 +204,7 @@ constructor(
   private fun resolveModel(requestedId: String?): AsrModelMetadata {
     if (requestedId == null) {
       return defaultModel()
-        ?: throw TranscriptionException(
+        ?: throw AudioApiException(
           httpStatus = 503,
           code = "no_default_asr_model",
           message =
@@ -223,7 +213,7 @@ constructor(
         )
     }
     if (AsrModelRegistry.resolveEngineType(requestedId) != AsrEngineType.SPEECH_PROCESSOR) {
-      throw TranscriptionException(
+      throw AudioApiException(
         httpStatus = 404,
         code = "model_not_found",
         message = "ASR model '$requestedId' does not exist. See GET /v1/models.",
@@ -231,7 +221,7 @@ constructor(
       )
     }
     return AsrModelRegistry.speechProcessorModel(context, requestedId)
-      ?: throw AsrServiceError.ModelNotDownloaded().toTranscriptionException()
+      ?: throw AsrServiceError.ModelNotDownloaded().toAudioApiException()
   }
 
   /**
@@ -242,7 +232,7 @@ constructor(
     if (language == null) return
     val supported = model.supportedLanguages.map { isoLanguage(it) }.distinct()
     if (language.lowercase(Locale.ROOT) !in supported) {
-      throw TranscriptionException(
+      throw AudioApiException(
         httpStatus = 400,
         code = "unsupported_language",
         message =
@@ -267,7 +257,7 @@ constructor(
 
 private const val BUSY_RETRY_AFTER_SECONDS = 5
 
-private fun AsrServiceError.toTranscriptionException(): TranscriptionException =
+private fun AsrServiceError.toAudioApiException(): AudioApiException =
   when (this) {
     is AsrServiceError.RecognizerBusy ->
       unavailable("asr_busy", "The speech engine is in use by the app.", BUSY_RETRY_AFTER_SECONDS)
@@ -282,7 +272,7 @@ private fun AsrServiceError.toTranscriptionException(): TranscriptionException =
     is AsrServiceError.ModelInitializationFailed,
     is AsrServiceError.HardwareNotSupported -> unavailable("asr_unavailable", message)
     else ->
-      TranscriptionException(
+      AudioApiException(
         httpStatus = 500,
         code = "transcription_error",
         message = message,
@@ -295,7 +285,7 @@ private fun AsrServiceError.unavailable(
   message: String,
   retryAfterSeconds: Int? = null,
 ) =
-  TranscriptionException(
+  AudioApiException(
     httpStatus = 503,
     code = code,
     message = message,

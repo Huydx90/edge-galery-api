@@ -297,12 +297,12 @@ class AudioTranscriptionRoutesTest {
   @Test
   fun gatewayErrors() {
     gateway.onTranscribe = {
-      throw TranscriptionException(503, "asr_busy", "Busy.", retryAfterSeconds = 5)
+      throw AudioApiException(503, "asr_busy", "Busy.", retryAfterSeconds = 5)
     }
     val busy = transcribe()
     assertError(busy, 503, "asr_busy")
     assertEquals("5", busy.headers["Retry-After"])
-    gateway.onTranscribe = { throw TranscriptionException(404, "model_not_found", "No.") }
+    gateway.onTranscribe = { throw AudioApiException(404, "model_not_found", "No.") }
     assertError(transcribe("model" to "x"), 404, "model_not_found")
     gateway.onTranscribe = { error("boom") }
     assertError(transcribe(), 500, "transcription_error")

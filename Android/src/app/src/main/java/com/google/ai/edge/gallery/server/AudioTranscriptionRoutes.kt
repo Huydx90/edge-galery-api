@@ -23,10 +23,8 @@ import io.ktor.http.cio.CIOMultipartDataBase
 import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.http.HttpRequestCloseHandlerKey
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.contentType
-import io.ktor.server.request.httpVersion
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -45,7 +43,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -118,7 +115,7 @@ internal class AudioTranscriptionHandler(
       val pending = pendingRequests.incrementAndGet()
       try {
         if (pending > MAX_PENDING_TRANSCRIPTIONS) {
-          throw TranscriptionException(
+          throw AudioApiException(
             httpStatus = 503,
             code = "asr_busy",
             message = "Too many transcription requests are waiting.",
@@ -131,14 +128,14 @@ internal class AudioTranscriptionHandler(
       }
     } catch (e: CancellationException) {
       throw e
-    } catch (e: TranscriptionException) {
+    } catch (e: AudioApiException) {
       logger.add("Transcription failed: ${e.code}")
       respondError(call, e)
     } catch (e: Exception) {
       logger.add("Transcription failed: ${e.javaClass.simpleName}")
       respondError(
         call,
-        TranscriptionException(500, "transcription_error", e.message ?: "Transcription failed."),
+        AudioApiException(500, "transcription_error", e.message ?: "Transcription failed."),
       )
     }
   }
@@ -228,7 +225,7 @@ internal class AudioTranscriptionHandler(
     } catch (e: CancellationException) {
       currentCoroutineContext().ensureActive()
       throw malformedForm()
-    } catch (e: TranscriptionException) {
+    } catch (e: AudioApiException) {
       throw e
     } catch (e: Exception) {
       throw malformedForm()
@@ -242,7 +239,7 @@ internal class AudioTranscriptionHandler(
    * see its connection reset instead of the response.
    */
   private suspend fun readForm(multipart: MultiPartData, upload: File): Form {
-    var error: TranscriptionException? = null
+    var error: AudioApiException? = null
     var hasFile = false
     var model: String? = null
     var language: String? = null
@@ -284,7 +281,7 @@ internal class AudioTranscriptionHandler(
           }
           else -> {}
         }
-      } catch (e: TranscriptionException) {
+      } catch (e: AudioApiException) {
         if (partCount > MAX_FORM_PARTS) throw e
         error = error ?: e
       } finally {
@@ -330,21 +327,9 @@ internal class AudioTranscriptionHandler(
       File.createTempFile("upload", ".wav", directory)
     }
 
-  private suspend fun respondError(call: ApplicationCall, error: TranscriptionException) {
+  private suspend fun respondError(call: ApplicationCall, error: AudioApiException) {
     drainBody(call)
-    error.retryAfterSeconds?.let { call.response.header(HttpHeaders.RetryAfter, it.toString()) }
-    call.respond(
-      HttpStatusCode.fromValue(error.httpStatus),
-      OpenAiErrorBody(
-        error =
-          OpenAiError(
-            message = error.message,
-            type = if (error.httpStatus >= 500) "server_error" else "invalid_request_error",
-            param = error.param,
-            code = error.code,
-          )
-      ),
-    )
+    respondAudioApiError(call, error)
   }
 
   /**
@@ -361,23 +346,6 @@ internal class AudioTranscriptionHandler(
     } catch (e: Exception) {
       // The body was already consumed or is broken; the response can still be sent.
     }
-  }
-}
-
-/**
- * Cancels [call] when the client disconnects, so that an abandoned upload does not keep the engine
- * busy.
- *
- * This is what Ktor's `HttpRequestLifecycle` plugin does, except that CIO also reports a connection
- * as closed as soon as it has read the last request on it. A request sent with
- * `Connection: close` would then always be cancelled, so those run to completion instead.
- */
-@OptIn(InternalAPI::class)
-private fun cancelOnDisconnect(call: ApplicationCall) {
-  val connection = call.request.headers[HttpHeaders.Connection]?.lowercase(Locale.ROOT).orEmpty()
-  if (call.request.httpVersion != "HTTP/1.1" || "close" in connection || "upgrade" in connection) return
-  call.attributes.put(HttpRequestCloseHandlerKey) {
-    call.coroutineContext.cancel(CancellationException("The client disconnected."))
   }
 }
 
@@ -421,14 +389,11 @@ private fun checkTimestampGranularity(value: String) {
   }
 }
 
-private fun badRequest(code: String, message: String, param: String? = null) =
-  TranscriptionException(httpStatus = 400, code = code, message = message, param = param)
-
 private fun malformedForm() =
   badRequest("invalid_request", "The multipart form is malformed or incomplete.")
 
 private fun fileTooLarge() =
-  TranscriptionException(
+  AudioApiException(
     httpStatus = 413,
     code = "file_too_large",
     message = "The audio file exceeds the ${MAX_AUDIO_BYTES / (1024 * 1024)} MB limit.",

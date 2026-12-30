@@ -55,7 +55,7 @@
 | **Embedded HTTP Server** | Ktor CIO `3.4.3` inside `LocalApiForegroundService` (`FOREGROUND_SERVICE_DATA_SYNC`, `START_STICKY`) |
 | **Android Compatibility** | Android 12+ (`minSdk = 31`), `targetSdk = 37` (Android 17), `compileSdk = 37.1` |
 | **Application ID** | `com.engkid.edgegallery` |
-| **Supported Endpoints** | `GET /health`, `GET /v1/models` (`/models`), `POST /v1/chat/completions` (`/chat/completions`), `POST /v1/audio/transcriptions` (`/audio/transcriptions`), `OPTIONS /{...}` |
+| **Supported Endpoints** | `GET /health`, `GET /v1/models` (`/models`), `POST /v1/chat/completions` (`/chat/completions`), `POST /v1/audio/transcriptions` (`/audio/transcriptions`), `POST /v1/audio/speech` (`/audio/speech`), `OPTIONS /{...}` |
 | **Key API Capabilities** | Non-streaming JSON, SSE token streaming, base64 multimodal vision (`jpeg`/`png`/`webp`), Gemma 4 `reasoning_content`, wildcard CORS |
 | **Default Listen Address** | `0.0.0.0:8080` (LAN enabled by default; switchable to `127.0.0.1` and ports `1024–65535`) |
 
@@ -204,9 +204,10 @@ The **Local API Server** screen ([`LocalApiServerScreen.kt`](Android/src/app/src
 | Method | Path | Alias | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | — | Server liveness and active loaded model status. |
-| `GET` | `/v1/models` | `GET /models` | Lists the loaded chat model and the installed ASR models in OpenAI list format. |
+| `GET` | `/v1/models` | `GET /models` | Lists the loaded chat model and the installed ASR and TTS models in OpenAI list format. |
 | `POST` | `/v1/chat/completions` | `POST /chat/completions` | Runs chat inference (`stream: false` JSON or `stream: true` SSE). |
 | `POST` | `/v1/audio/transcriptions` | `POST /audio/transcriptions` | Transcribes a WAV file with the installed ASR model. |
+| `POST` | `/v1/audio/speech` | `POST /audio/speech` | Speaks text with a downloaded TTS model such as Kokoro and returns WAV. |
 | `OPTIONS` | `/{...}` | — | CORS preflight (`204 No Content`). |
 
 #### `GET /health`
@@ -222,7 +223,7 @@ The **Local API Server** screen ([`LocalApiServerScreen.kt`](Android/src/app/src
 
 #### `GET /v1/models` (or `GET /models`)
 
-Returns the active chat model's exact `model.name` (if one is loaded) and every downloaded ASR model. `default: true` marks the ASR model selected as **Default to this model for speech input**:
+Returns the active chat model's exact `model.name` (if one is loaded) and every downloaded ASR and TTS model. `default: true` marks the ASR model selected as **Default to this model for speech input**, and the TTS model used when a speech request names none (the one selected in the app, or else the first one downloaded):
 
 ```json
 {
@@ -241,6 +242,14 @@ Returns the active chat model's exact `model.name` (if one is loaded) and every 
       "created": 0,
       "owned_by": "local",
       "type": "asr",
+      "default": true
+    },
+    {
+      "id": "Kokoro 82M (TTS)",
+      "object": "model",
+      "created": 0,
+      "owned_by": "local",
+      "type": "tts",
       "default": true
     }
   ]
@@ -272,6 +281,30 @@ Uses the app's own speech input engine, which stays loaded between requests and 
 | `file_too_large` | `413` |
 | `transcription_error` | `500` |
 | `asr_busy`, `asr_interrupted` (both with `Retry-After`), `no_default_asr_model`, `asr_model_not_downloaded`, `asr_unavailable` | `503` |
+
+#### `POST /v1/audio/speech`
+
+```bash
+curl "$GALLERY_BASE/v1/audio/speech" -H "Content-Type: application/json" \
+  -d '{"model":"Kokoro 82M (TTS)","input":"Hello, how are you?","voice":"af_heart"}' -o hello.wav
+```
+
+| Field | Required | Behavior |
+| :--- | :---: | :--- |
+| `input` | Yes | Text to speak, at most 4096 characters. Markdown and emoji are not read aloud. |
+| `model` | No | TTS model id from `GET /v1/models`. |
+| `voice` | No | Voice of the model; the error for an unknown voice lists all of them. Kokoro defaults to `af_heart`. The first letter is the language (`a` US English, `b` British English) and the second the gender (`f`, `m`). |
+| `response_format` | No | `wav` (default; 16-bit PCM, 24 kHz, mono) or `pcm` (the same without a header). MP3 and other compressed formats are not supported. |
+| `speed` | No | `0.25` to `4`, default `1`. Changes the tempo, not the pitch. |
+
+The audio is returned once all of it is synthesized, and is not stored. The engine is shared with read-aloud in the app and stays loaded between requests, next to the ASR and chat models; Android may have it released while the app is in the background, and the next request then loads it again. Requests run one at a time, with up to 4 pending. Kokoro has no Vietnamese voice.
+
+| Error Code | HTTP Status |
+| :--- | :---: |
+| `invalid_request`, `invalid_input`, `input_too_long`, `invalid_speed`, `voice_not_found`, `unsupported_response_format` | `400` |
+| `model_not_found` | `404` |
+| `speech_error` | `500` |
+| `tts_busy`, `tts_interrupted` (both with `Retry-After`), `tts_model_not_downloaded`, `tts_unavailable` | `503` |
 
 #### `POST /v1/chat/completions` (Non-Streaming Response)
 

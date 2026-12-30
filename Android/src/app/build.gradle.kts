@@ -38,7 +38,7 @@ android {
     applicationId = "com.engkid.edgegallery"
     minSdk = 31
     targetSdk = 37
-    versionCode = 63
+    versionCode = 64
     // Selects the model list to download (model_allowlists/1_0_25.json in google-ai-edge/gallery), so
     // it must be a version that upstream has published. Raise only versionCode for our own releases.
     versionName = "1.0.25"

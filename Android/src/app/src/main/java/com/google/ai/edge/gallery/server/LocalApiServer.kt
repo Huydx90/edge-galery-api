@@ -67,6 +67,7 @@ constructor(
   private val remoteControlGateway: RemoteControlGateway,
   private val remoteControlSecurity: RemoteControlSecurityConfig,
   private val audioTranscriptionGateway: AudioTranscriptionGateway? = null,
+  private val audioSpeechGateway: AudioSpeechGateway? = null,
 ) {
   private val lock = Any()
   private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -83,6 +84,7 @@ constructor(
             remoteControlGateway = remoteControlGateway,
             remoteControlSecurity = remoteControlSecurity,
             audioTranscriptionGateway = audioTranscriptionGateway,
+            audioSpeechGateway = audioSpeechGateway,
           )
         }
       created.start(wait = false)
@@ -315,6 +317,7 @@ internal fun Application.localApiModule(
     call.request.local.remoteAddress.ifBlank { call.request.local.remoteHost }
   },
   audioTranscriptionGateway: AudioTranscriptionGateway? = null,
+  audioSpeechGateway: AudioSpeechGateway? = null,
 ) {
   val jsonFormat = Json {
     encodeDefaults = true
@@ -345,6 +348,15 @@ internal fun Application.localApiModule(
           OpenAiModel(
             id = model.id,
             type = MODEL_TYPE_ASR,
+            default = if (model.isDefault) true else null,
+          )
+        )
+      }
+      audioSpeechGateway?.listModels()?.forEach { model ->
+        add(
+          OpenAiModel(
+            id = model.id,
+            type = MODEL_TYPE_TTS,
             default = if (model.isDefault) true else null,
           )
         )
@@ -685,6 +697,9 @@ internal fun Application.localApiModule(
   val audioTranscriptionHandler = audioTranscriptionGateway?.let {
     AudioTranscriptionHandler(gateway = it, logger = logger)
   }
+  val audioSpeechHandler = audioSpeechGateway?.let {
+    AudioSpeechHandler(gateway = it, logger = logger)
+  }
 
   routing {
     // OpenAI & health routes: wildcard CORS scoped strictly to these paths for Open WebUI /
@@ -705,6 +720,10 @@ internal fun Application.localApiModule(
         options("/audio/transcriptions") { call.respond(HttpStatusCode.NoContent) }
         post("/audio/transcriptions") { audioTranscriptionHandler.handle(call) }
       }
+      if (audioSpeechHandler != null) {
+        options("/audio/speech") { call.respond(HttpStatusCode.NoContent) }
+        post("/audio/speech") { audioSpeechHandler.handle(call) }
+      }
     }
 
     route("/models") {
@@ -724,6 +743,14 @@ internal fun Application.localApiModule(
         install(OpenAiCorsPlugin)
         options { call.respond(HttpStatusCode.NoContent) }
         post { audioTranscriptionHandler.handle(call) }
+      }
+    }
+
+    if (audioSpeechHandler != null) {
+      route("/audio/speech") {
+        install(OpenAiCorsPlugin)
+        options { call.respond(HttpStatusCode.NoContent) }
+        post { audioSpeechHandler.handle(call) }
       }
     }
 
